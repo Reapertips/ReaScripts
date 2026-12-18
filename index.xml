@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Reapertips" commit="bd89492899ab59dd9498faa15b62e71eff812253">
+<index version="1" name="Reapertips" commit="4bbf8e2b16304bb6f5f852eeeca21b11daa089ba">
   <category name="Tuner">
     <reapack name="Reapertips_TunerBox.lua" type="script" desc="TunerBox">
       <metadata>
@@ -87,6 +87,13 @@
         <source main="main">https://github.com/Reapertips/ReaScripts/raw/bd89492899ab59dd9498faa15b62e71eff812253/Tuner/Reapertips_TunerBox.lua</source>
         <source type="effect" file="rtips_tuner_v28">https://github.com/Reapertips/ReaScripts/raw/bd89492899ab59dd9498faa15b62e71eff812253/Tuner/rtips_tuner_v28</source>
         <source main="main" file="Reapertips_TunerBox toggle.lua">https://github.com/Reapertips/ReaScripts/raw/bd89492899ab59dd9498faa15b62e71eff812253/Tuner/Reapertips_TunerBox%20toggle.lua</source>
+      </version>
+      <version name="1.0.8" author="Reapertips (Alejandro Hernandez)" time="2026-12-18T16:00:45Z">
+        <changelog><![CDATA[- New: Input > "Selected track (input)". Mirrors the selected track's hardware audio input onto the tuner without creating a send, so it works even when Record Monitoring is off.
+- Fixed the big tuner window opening on its own at startup when REAPER's "Auto-float newly created FX windows" preference is enabled.]]></changelog>
+        <source main="main">https://github.com/Reapertips/ReaScripts/raw/4bbf8e2b16304bb6f5f852eeeca21b11daa089ba/Tuner/Reapertips_TunerBox.lua</source>
+        <source type="effect" file="rtips_tuner_v28">https://github.com/Reapertips/ReaScripts/raw/4bbf8e2b16304bb6f5f852eeeca21b11daa089ba/Tuner/rtips_tuner_v28</source>
+        <source main="main" file="Reapertips_TunerBox toggle.lua">https://github.com/Reapertips/ReaScripts/raw/4bbf8e2b16304bb6f5f852eeeca21b11daa089ba/Tuner/Reapertips_TunerBox%20toggle.lua</source>
       </version>
     </reapack>
   </category>
@@ -187,6 +194,12 @@
 - Fixed Recent projects whose path in reaper.ini had stray NUL characters.
 - Fixed long names cutting their last letter in half.]]></changelog>
         <source main="main">https://github.com/Reapertips/ReaScripts/raw/ea4089a146f722e0fba52c7518ea117bdf6277cd/Utility/Reapertips_Project%20Launcher.lua</source>
+      </version>
+      <version name="1.4.0" author="Reapertips (Alejandro Hernandez)" time="2026-12-18T16:00:45Z">
+        <changelog><![CDATA[- New: Optional project tags. Turn on "Show tags in sidebar and details" in Settings > Appearance to tag projects with colors and filter the list in one click (replaces the Keys legend in the sidebar).
+- New: Wildcard search (* and ?, e.g. cam* or cam*mix).
+- Reorganized Settings into a cleaner sidebar layout (Startup, Behavior, Appearance, About).]]></changelog>
+        <source main="main">https://github.com/Reapertips/ReaScripts/raw/0279a5a3546118b786cc3f728825b1d8434d27f8/Utility/Reapertips_Project%20Launcher.lua</source>
       </version>
     </reapack>
     <reapack name="Reapertips_Speed Trainer.lua" type="script" desc="Speed Trainer">
