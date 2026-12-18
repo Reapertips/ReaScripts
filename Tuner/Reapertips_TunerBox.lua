@@ -1,7 +1,7 @@
 --[[
   @description TunerBox
   @author Reapertips (Alejandro Hernandez)
-  @version 1.0.7
+  @version 1.0.8
   @license MIT
   @link https://www.reapertips.com
   @provides
@@ -92,8 +92,8 @@
     Pitch detection is a small JSFX installed alongside this script. It
     analyses the selected input and reports the frequency back through gmem.
   @changelog
-    - New: Input > "Selected track". The tuner listens to whichever track you select, through a temporary send that is removed when you change track, switch input or close the tuner.
-    - Fixed the tooltip over the tuning fork flashing and disappearing, or pulsing, on Windows. It now stays up while the mouse rests on it.
+    - New: Input > "Selected track (input)". Mirrors the selected track's hardware audio input onto the tuner without creating a send, so it works even when Record Monitoring is off.
+    - Fixed the big tuner window opening on its own at startup when REAPER's "Auto-float newly created FX windows" preference is enabled.
 ]]
 
 
@@ -331,9 +331,13 @@ local T = {
     -- I_RECINPUT value. Mono hardware input n -> n (0 based)
     input = tonumber(reaper.GetExtState(extname, 'input')) or 0,
     -- "Selected track" input: listen to the track selected in REAPER through
-    -- a temporary send into our own track (see ServiceSelectedTrack)
+    -- a temporary send into our own track (see ServiceSelectedTrack).
+    -- "Selected track (input)" mirrors the selected track's hardware audio
+    -- input directly onto our hidden track (no send, works with monitoring off).
     sel = reaper.GetExtState(extname, 'input_mode') == 'sel',
+    sel_in = reaper.GetExtState(extname, 'input_mode') == 'sel_in',
     sel_src = nil,    -- the track the temporary send comes from
+    sel_input = -1,   -- mirrored hardware I_RECINPUT in sel_in mode
     sel_hint = nil,   -- short text shown when there is nothing to listen to
     -- Linear RMS below which the input is treated as silence (-48 dBFS)
     gate = tonumber(reaper.GetExtState(extname, 'gate')) or 0.0002,
@@ -1174,7 +1178,12 @@ function AddTunerFX(track)
     names[#names + 1] = 'JS: Reapertips Tuner Detector'
     for _, name in ipairs(names) do
         local fx = reaper.TrackFX_AddByName(track, name, false, 1)
-        if fx >= 0 then return fx end
+        if fx >= 0 then
+            -- Close any window REAPER auto-floated via "Auto-float newly created FX windows".
+            reaper.TrackFX_Show(track, fx, 2)
+            reaper.TrackFX_Show(track, fx, 0)
+            return fx
+        end
     end
     return -1
 end
@@ -1350,9 +1359,12 @@ end
 
 -- What the hidden track's hardware input should be. In "Selected track"
 -- mode it is none (-1), so the tuner hears only the send and never mixes in
--- a hardware input at the same time.
+-- a hardware input at the same time. In "Selected track (input)" mode it
+-- mirrors the selected track's audio hardware input (or -1 if none/MIDI).
 function TunerRecInput()
-    return T.sel and -1 or T.input
+    if T.sel then return -1 end
+    if T.sel_in then return T.sel_input or -1 end
+    return T.input
 end
 
 -- Re-arms so REAPER picks up a changed input.
@@ -1368,6 +1380,8 @@ end
 function SetTunerInput(input)
     ClearSelSends()
     T.sel = false
+    T.sel_in = false
+    T.sel_input = -1
     T.sel_hint = nil
     T.input = input
     reaper.SetExtState(extname, 'input', input, true)
@@ -1451,7 +1465,7 @@ end
 
 -- Follows the selection. Cheap enough to run on every tick.
 function ServiceSelectedTrack()
-    if not (T.on and T.sel) or T.parked then return end
+    if not (T.on and (T.sel or T.sel_in)) or T.parked then return end
     local tuner = T.track
     if not IsTunerTrack(tuner) then return end
     local proj = TunerProj()
@@ -1462,6 +1476,26 @@ function ServiceSelectedTrack()
     elseif want == tuner then
         want, hint = nil, 'Select a track other than the tuner'
     end
+
+    if T.sel_in then
+        local rec_in = -1
+        if want then
+            local v = math.floor(reaper.GetMediaTrackInfo_Value(want, 'I_RECINPUT') or -1)
+            -- Audio hardware inputs have value >= 0 and bit 12 (4096 = MIDI) clear.
+            if v >= 0 and (v & 4096) == 0 then
+                rec_in = v
+            else
+                hint = 'Selected track has no audio input'
+            end
+        end
+        T.sel_hint = hint
+        if rec_in ~= T.sel_input then
+            T.sel_input = rec_in
+            ApplyRecInput()
+        end
+        return
+    end
+
     T.sel_hint = hint
 
     local src = T.sel_src
@@ -1499,7 +1533,21 @@ end
 function SetTunerInputSelected()
     ClearSelSends()
     T.sel = true
+    T.sel_in = false
+    T.sel_input = -1
+    T.sel_hint = nil
     reaper.SetExtState(extname, 'input_mode', 'sel', true)
+    ApplyRecInput()
+    ServiceSelectedTrack()
+end
+
+function SetTunerInputSelectedInput()
+    ClearSelSends()
+    T.sel = false
+    T.sel_in = true
+    T.sel_input = -1
+    T.sel_hint = nil
+    reaper.SetExtState(extname, 'input_mode', 'sel_in', true)
     ApplyRecInput()
     ServiceSelectedTrack()
 end
@@ -1886,6 +1934,7 @@ function ShowTunerStatus()
             advice ~= '' and (advice .. '\n') or '',
             '\n',
             T.sel and 'the selected track (temporary send)' or
+                T.sel_in and 'the selected track (hardware input)' or
                 'its own hidden track',
             tostring(T.on), tostring(valid),
             valid and reaper.TrackFX_GetCount(track) or 'n/a',
@@ -2223,6 +2272,7 @@ function SetTunerEnabled(enable)
     else
         RemoveAllTunerTracks()
         RestoreArmedTracks()
+        T.sel_input = -1
         T.parked = false
         SetDisplay('---', 0, false)
     end
@@ -2423,7 +2473,7 @@ function TunerTooltip()
                 and on to fix it'
         end
     end
-    if T.on and T.sel and T.sel_hint then return T.sel_hint end
+    if T.on and (T.sel or T.sel_in) and T.sel_hint then return T.sel_hint end
     return 'Toggle tuner (right click for settings)'
 end
 
@@ -4171,6 +4221,7 @@ end
 function BuildInputMenu(m)
     local num_inputs = reaper.GetNumAudioInputs()
     m.Add('Selected track', SetTunerInputSelected, T.sel)
+    m.Add('Selected track (input)', SetTunerInputSelectedInput, T.sel_in)
     if num_inputs == 0 then
         m.Add('No audio inputs found', nil, false, true)
         return
@@ -4179,11 +4230,13 @@ function BuildInputMenu(m)
         local name = reaper.GetInputChannelName(i)
         if not name or name == '' then name = tostring(i + 1) end
         m.Add(('Input %d: %s'):format(i + 1, name),
-            function() SetTunerInput(i) end, not T.sel and T.input == i)
+            function() SetTunerInput(i) end,
+            not T.sel and not T.sel_in and T.input == i)
     end
     for i = 0, num_inputs - 2, 2 do
         m.Add(('Input %d/%d (stereo)'):format(i + 1, i + 2),
-            function() SetTunerInput(1024 + i) end, not T.sel and T.input == 1024 + i)
+            function() SetTunerInput(1024 + i) end,
+            not T.sel and not T.sel_in and T.input == 1024 + i)
     end
 end
 
