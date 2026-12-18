@@ -1,16 +1,12 @@
 --[[
   @description Project Launcher
   @author Reapertips (Alejandro Hernandez)
-  @version 1.3.0
+  @version 1.4.0
   @license MIT
   @changelog
-    - New: Tree view. In Folders, turn on Tree view under Rescan to see your folders as a tree, like Finder. Click a folder to open or close it.
-    - New: a preview player. If a project has an .RPP-PROX file, press Play under its name, and click the bar to jump. No SWS needed.
-    - New: when it opens, the launcher checks your folders for new or removed projects and rescans only if something changed. Turn it off in Settings, Check folders for changes on open.
-    - Search ignores accents ("reka" finds "Řeka") and matches capital letters outside A to Z.
-    - Project details are more compact: two columns, and the tempo shows at most 2 decimals.
-    - Fixed Recent projects whose path in reaper.ini had stray NUL characters.
-    - Fixed long names cutting their last letter in half.
+    - New: Optional project tags. Turn on "Show tags in sidebar and details" in Settings > Appearance to tag projects with colors and filter the list in one click (replaces the Keys legend in the sidebar).
+    - New: Wildcard search (* and ?, e.g. cam* or cam*mix).
+    - Reorganized Settings into a cleaner sidebar layout (Startup, Behavior, Appearance, About).
   @link
     Reapertips https://www.reapertips.com
   @about
@@ -92,7 +88,7 @@
 
 local SB = {
     NAME    = 'Project Launcher',
-    VERSION = '1.2.1',
+    VERSION = '1.4.0',
     EXTNAME = 'RTIPS.ProjectLauncher',
     OLD_EXTNAME = 'RTIPS.StartBox',
 }
@@ -199,7 +195,7 @@ local API_NAMES = {
     'Attach', 'Begin', 'BeginChild', 'BeginDisabled',
     'BeginDragDropSource', 'BeginDragDropTarget', 'SetDragDropPayload',
     'AcceptDragDropPayload', 'EndDragDropSource', 'EndDragDropTarget',
-    'BeginPopupContextItem', 'BeginPopupModal', 'BeginTable', 'Button',
+    'BeginPopup', 'BeginPopupContextItem', 'BeginPopupModal', 'BeginTable', 'Button',
     'Combo', 'AlignTextToFramePadding', 'NewLine', 'SetNextWindowPos',
     'CalcTextSize', 'Checkbox', 'ChildFlags_AlwaysUseWindowPadding',
     'CloseCurrentPopup', 'ColorEdit3', 'ColorEditFlags_NoInputs',
@@ -223,7 +219,7 @@ local API_NAMES = {
     'Dummy', 'End', 'EndChild', 'EndDisabled', 'EndPopup', 'EndTable',
     'GetContentRegionAvail', 'GetCursorPosX', 'GetCursorPosY',
     'GetCursorScreenPos', 'GetFrameHeight', 'GetKeyMods', 'GetMousePos',
-    'GetScrollY', 'GetStyleVar', 'GetTextLineHeight', 'GetWindowPos',
+    'GetItemRectMax', 'GetItemRectMin', 'GetScrollY', 'GetStyleVar', 'GetTextLineHeight', 'GetWindowPos',
     'GetWindowSize', 'DrawList_AddRect',
     'GetTextLineHeightWithSpacing', 'GetWindowDrawList', 'GetWindowWidth',
     'HoveredFlags_ChildWindows', 'InputTextWithHint',
@@ -261,9 +257,9 @@ local API_NAMES = {
     'TableFlags_Sortable', 'TableGetColumnSortSpecs', 'TableHeadersRow',
     'TableNeedSort', 'TableNextRow', 'TableSetColumnIndex',
     'TableSetupColumn', 'TableSetupScrollFreeze', 'Text', 'TextColored',
-    'TextWrapped', 'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoCollapse', 'WindowFlags_NoDocking', 'WindowFlags_NoScrollWithMouse', 'WindowFlags_NoScrollbar',
+    'TextWrapped', 'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoCollapse', 'WindowFlags_NoDocking', 'WindowFlags_NoResize', 'WindowFlags_NoScrollWithMouse', 'WindowFlags_NoScrollbar',
     'WindowFlags_NoTitleBar', 'IsItemClicked', 'MouseButton_Middle',
-    'Key_W', 'Key_Q', 'Key_A', 'Key_Delete', 'Mod_Shift',
+    'Key_W', 'Key_Q', 'Key_A', 'Key_T', 'Key_Delete', 'Mod_Shift',
 }
 
 function SB.check_api()
@@ -705,7 +701,205 @@ function SB.map_encode(map)
     return table.concat(parts, SB.LIST_SEP)
 end
 
-SB.cfg = { tree_state = {} }
+SB.TAG_SEP = '\29'
+
+-- Six calm, low-saturation tag colors (Blue, Amber, Green, Purple, Rose, Teal).
+SB.TAG_PALETTE = {
+    { name = 'Blue',   rgb = 0x5AA9F0 },
+    { name = 'Amber',  rgb = 0xD6A254 },
+    { name = 'Green',  rgb = 0x58B884 },
+    { name = 'Purple', rgb = 0xA486E8 },
+    { name = 'Rose',   rgb = 0xD97A8B },
+    { name = 'Teal',   rgb = 0x4EB8B0 },
+}
+
+function SB.tag_rgb(color_idx)
+    local p = SB.TAG_PALETTE[color_idx] or SB.TAG_PALETTE[1]
+    return p.rgb
+end
+
+function SB.tags_decode(str)
+    local out, seen = {}, {}
+    for _, entry in ipairs(SB.list_decode(str)) do
+        local c, name = entry:match('^(%d+)' .. SB.PAIR_SEP .. '(.+)$')
+        local idx = tonumber(c) or 1
+        if idx < 1 or idx > #SB.TAG_PALETTE then idx = 1 end
+        if name and name ~= '' then
+            local key = SB.lower(name)
+            if not seen[key] then
+                seen[key] = true
+                out[#out + 1] = { name = name, color = idx }
+            end
+        end
+    end
+    return out
+end
+
+function SB.tags_encode(tags)
+    local parts = {}
+    for _, t in ipairs(tags or {}) do
+        parts[#parts + 1] = tostring(t.color or 1) .. SB.PAIR_SEP .. t.name
+    end
+    return SB.list_encode(parts)
+end
+
+function SB.ptags_decode(str)
+    local raw = SB.map_decode(str)
+    local out = {}
+    for path, joined in pairs(raw) do
+        local set = {}
+        local any = false
+        for name in joined:gmatch('[^' .. SB.TAG_SEP .. ']+') do
+            if name ~= '' then
+                set[name] = true
+                any = true
+            end
+        end
+        if any then out[path] = set end
+    end
+    return out
+end
+
+function SB.ptags_encode(ptags)
+    local flat = {}
+    for path, set in pairs(ptags or {}) do
+        local names = {}
+        for name in pairs(set) do names[#names + 1] = name end
+        if #names > 0 then
+            table.sort(names)
+            flat[path] = table.concat(names, SB.TAG_SEP)
+        end
+    end
+    return SB.map_encode(flat)
+end
+
+function SB.tags_save()
+    set_ext('tags', SB.tags_encode(SB.cfg.tags))
+end
+
+function SB.ptags_save()
+    set_ext('ptags', SB.ptags_encode(SB.cfg.ptags))
+end
+
+function SB.tag_index(name)
+    local want = SB.lower(tostring(name or ''))
+    for i, t in ipairs(SB.cfg.tags or {}) do
+        if SB.lower(t.name) == want then return i, t end
+    end
+end
+
+function SB.tag_add(name, color_idx)
+    name = SB.clean_name(name)
+    if name == '' then return nil end
+    local _, existing = SB.tag_index(name)
+    if existing then return existing end
+    local idx = tonumber(color_idx) or 1
+    if idx < 1 or idx > #SB.TAG_PALETTE then idx = 1 end
+    SB.cfg.tags = SB.cfg.tags or {}
+    local t = { name = name, color = idx }
+    SB.cfg.tags[#SB.cfg.tags + 1] = t
+    SB.tags_save()
+    return t
+end
+
+function SB.tag_recolor(name, color_idx)
+    local _, t = SB.tag_index(name)
+    if not t then return false end
+    local idx = tonumber(color_idx) or 1
+    if idx < 1 or idx > #SB.TAG_PALETTE then idx = 1 end
+    t.color = idx
+    SB.tags_save()
+    return true
+end
+
+function SB.tag_rename(old_name, new_name)
+    new_name = SB.clean_name(new_name)
+    local at, t = SB.tag_index(old_name)
+    if not at or new_name == '' then return false end
+    local clash = SB.tag_index(new_name)
+    if clash and clash ~= at then return false end
+    local prev = t.name
+    t.name = new_name
+    for _, set in pairs(SB.cfg.ptags or {}) do
+        if set[prev] then
+            set[prev] = nil
+            set[new_name] = true
+        end
+    end
+    SB.tags_save()
+    SB.ptags_save()
+    return true
+end
+
+function SB.tag_remove(name)
+    local at, t = SB.tag_index(name)
+    if not at then return false end
+    local prev = t.name
+    table.remove(SB.cfg.tags, at)
+    for path, set in pairs(SB.cfg.ptags or {}) do
+        if set[prev] then
+            set[prev] = nil
+            if next(set) == nil then SB.cfg.ptags[path] = nil end
+        end
+    end
+    SB.tags_save()
+    SB.ptags_save()
+    return true
+end
+
+function SB.project_has_tag(path, name)
+    local set = SB.cfg.ptags and SB.cfg.ptags[path]
+    return set ~= nil and set[name] == true
+end
+
+function SB.project_tags(path)
+    local out = {}
+    local set = SB.cfg.ptags and SB.cfg.ptags[path]
+    if not set then return out end
+    for _, t in ipairs(SB.cfg.tags or {}) do
+        if set[t.name] then out[#out + 1] = t end
+    end
+    return out
+end
+
+function SB.project_tag_set(path, name, on)
+    if not path or path == '' then return end
+    local _, t = SB.tag_index(name)
+    if not t then return end
+    SB.cfg.ptags = SB.cfg.ptags or {}
+    local set = SB.cfg.ptags[path]
+    if on then
+        if not set then set = {}; SB.cfg.ptags[path] = set end
+        set[t.name] = true
+    elseif set then
+        set[t.name] = nil
+        if next(set) == nil then SB.cfg.ptags[path] = nil end
+    end
+    SB.ptags_save()
+end
+
+function SB.project_tag_toggle(path, name)
+    local _, t = SB.tag_index(name)
+    if not t then return end
+    SB.project_tag_set(path, t.name, not SB.project_has_tag(path, t.name))
+end
+
+function SB.tag_counts(items, hide_missing)
+    local counts = {}
+    for _, item in ipairs(items or {}) do
+        if item.kind == 'project' and not (hide_missing and item.missing) then
+            local set = SB.cfg.ptags and SB.cfg.ptags[item.path]
+            if set then
+                for name in pairs(set) do
+                    counts[name] = (counts[name] or 0) + 1
+                end
+            end
+        end
+    end
+    return counts
+end
+
+SB.cfg = { tree_state = {}, tags = {}, ptags = {} }
 
 function SB.cfg_load()
     SB.migrated = reaper.GetExtState(SB.EXTNAME, 'migrated') == '1'
@@ -719,6 +913,7 @@ function SB.cfg_load()
     SB.cfg.hide_missing  = get_bool('hide_missing', true)
     SB.cfg.keep_open     = get_bool('keep_open', false)
     SB.cfg.show_time     = get_bool('show_time', false)
+    SB.cfg.show_tags     = get_bool('show_tags', false)
     SB.cfg.look          = get_ext('look', 'dark')
     SB.cfg.skip_if_open  = get_bool('skip_if_open', true)
     SB.cfg.check_open    = get_bool('check_open', true)
@@ -732,6 +927,8 @@ function SB.cfg_load()
     SB.cfg.filed         = SB.map_decode(get_ext('filed', ''))
     SB.cfg.used          = SB.map_decode(get_ext('used', ''))
     SB.cfg.hidden        = SB.map_decode(get_ext('hidden', ''))
+    SB.cfg.tags          = SB.tags_decode(get_ext('tags', ''))
+    SB.cfg.ptags         = SB.ptags_decode(get_ext('ptags', ''))
     local scale_pct = math.floor(SB.UI_DEFAULT.scale * 100 + 0.5)
     local font_pct   = math.floor(SB.UI_DEFAULT.font * 100 + 0.5)
     SB.ui.scale = math.max(0.8, math.min(2.0,
@@ -2278,12 +2475,25 @@ end
 -- Filtering
 ------------------------------------------------------------------------------
 
+-- Converts a wildcard token (* = any chars, ? = any single char) into a
+-- safe Lua pattern. Consecutive stars are collapsed so patterns stay fast.
+local function wildcard_pattern(w)
+    local pat = w:gsub('%*+', '*'):gsub('([%^%$%(%)%%%.%[%]%+%-])', '%%%1')
+    pat = pat:gsub('%*', '.*'):gsub('%?', '.')
+    return pat
+end
+
 -- Every space separated word must appear in the name or the folder.
+-- Words containing * or ? act as wildcards (e.g. cam*, cam*mix, cam?y).
 function SB.matches(item, words)
     if #words == 0 then return true end
     local hay = SB.fold(item.name .. ' ' .. item.dir)
     for _, w in ipairs(words) do
-        if not hay:find(w, 1, true) then return false end
+        if w:find('[*?]') then
+            if not hay:find(wildcard_pattern(w)) then return false end
+        elseif not hay:find(w, 1, true) then
+            return false
+        end
     end
     return true
 end
@@ -3043,6 +3253,16 @@ local S = {
     chk_offline  = false, -- detail panel checks, cleared after each open
     chk_readonly = false,
     chk_online   = false,
+    tag_filter   = {},    -- active tag names in the left rail (AND filter)
+    tag_new_name = '',
+    tag_new_color = 1,
+    tag_focus    = false,
+    tag_renaming = nil,
+    tag_rename_draft = '',
+    tag_rename_focus = false,
+    open_rename_tag = false,
+    open_proj_tags = false,
+    tag_popup_open = false,
 }
 
 -- Exposed so the tests can look at the live state.
@@ -3100,6 +3320,20 @@ function SB.refilter()
         local out = {}
         for _, item in ipairs(S.shown) do
             if item.root == S.froot then out[#out + 1] = item end
+        end
+        S.shown = out
+    end
+    if SB.cfg.show_tags and S.view ~= 'templates' and next(S.tag_filter) ~= nil then
+        local out = {}
+        for _, item in ipairs(S.shown) do
+            local ok = true
+            for tname in pairs(S.tag_filter) do
+                if not SB.project_has_tag(item.path, tname) then
+                    ok = false
+                    break
+                end
+            end
+            if ok then out[#out + 1] = item end
         end
         S.shown = out
     end
@@ -4137,6 +4371,257 @@ local function draw_folder_rail()
     hint('Shows your folders as a tree')
 end
 
+local function tag_chip_colors(color_idx)
+    local rgb = SB.tag_rgb(color_idx)
+    local fg = SB.light and rgba(SB.ink_accent(rgb)) or rgba(rgb)
+    local bg = rgba(rgb, SB.light and 0x26 or 0x26)
+    local bg_hov = rgba(rgb, SB.light and 0x3A or 0x3D)
+    return rgba(rgb), fg, bg, bg_hov
+end
+
+local function draw_tag_swatches(id_prefix, current_idx)
+    local dl = ImGui.GetWindowDrawList(ctx)
+    local d = PX(18)
+    local r = PX(7)
+    local picked = current_idx or 1
+    for i, p in ipairs(SB.TAG_PALETTE) do
+        if i > 1 then ImGui.SameLine(ctx, 0, PX(8)) end
+        local sx, sy = ImGui.GetCursorScreenPos(ctx)
+        if ImGui.InvisibleButton(ctx, id_prefix .. tostring(i), d, d) then
+            picked = i
+        end
+        local cx, cy = sx + d * 0.5, sy + d * 0.5
+        if picked == i then
+            ImGui.DrawList_AddCircleFilled(dl, cx, cy, r + PX(2), C.text_bright)
+            ImGui.DrawList_AddCircleFilled(dl, cx, cy, r + PX(0.5), C.popup)
+        end
+        ImGui.DrawList_AddCircleFilled(dl, cx, cy, r, rgba(p.rgb))
+        hint(p.name)
+    end
+    return picked
+end
+
+local function draw_rail_tags()
+    ImGui.Dummy(ctx, 1, PX(8))
+    ImGui.Separator(ctx)
+    ImGui.Dummy(ctx, 1, PX(6))
+
+    local dl_head = ImGui.GetWindowDrawList(ctx)
+    local head_x = ImGui.GetCursorPosX(ctx)
+    local avail_w = ImGui.GetContentRegionAvail(ctx)
+    local has_filter = next(S.tag_filter) ~= nil
+    local line_h = ImGui.GetTextLineHeight(ctx)
+    local btn_h = math.max(PX(22), line_h + PX(6))
+    local head_sy = select(2, ImGui.GetCursorScreenPos(ctx))
+
+    -- Match START header font size and alignment exactly, vertically centered
+    -- against the + / Clear action buttons on the right.
+    ImGui.SetCursorPosY(ctx, ImGui.GetCursorPosY(ctx) + (btn_h - line_h) * 0.5)
+    ImGui.TextColored(ctx, C.text_faint, 'TAGS')
+
+    local plus_w = btn_h
+    if has_filter then
+        ImGui.PushFont(ctx, nil, FS(11))
+        local clear_w = ImGui.CalcTextSize(ctx, 'Clear') + PX(14)
+        ImGui.PopFont(ctx)
+        ImGui.SameLine(ctx, head_x + avail_w - plus_w - clear_w - PX(4))
+        ImGui.SetCursorPosY(ctx, ImGui.GetCursorPosY(ctx) - (btn_h - line_h) * 0.5)
+        local csx, csy = ImGui.GetCursorScreenPos(ctx)
+        if ImGui.InvisibleButton(ctx, 'Clear##tag_clr', clear_w, btn_h) then
+            S.tag_filter = {}
+            S.dirty = true
+        end
+        local hot_c = ImGui.IsItemHovered(ctx)
+        if hot_c then
+            ImGui.DrawList_AddRectFilled(dl_head, csx, csy,
+                csx + clear_w, csy + btn_h, C.accent_dim, PX(6))
+        end
+        ImGui.PushFont(ctx, nil, FS(11))
+        local ctw, cth = ImGui.CalcTextSize(ctx, 'Clear')
+        ImGui.DrawList_AddText(dl_head, csx + (clear_w - ctw) * 0.5,
+            csy + (btn_h - cth) * 0.5, C.accent, 'Clear')
+        ImGui.PopFont(ctx)
+        hint('Clear tag filter')
+    end
+
+    ImGui.SameLine(ctx, head_x + avail_w - plus_w)
+    ImGui.SetCursorPosY(ctx, ImGui.GetCursorPosY(ctx) - (has_filter and 0 or (btn_h - line_h) * 0.5))
+    local psx = ImGui.GetCursorScreenPos(ctx)
+    local psy = head_sy
+    if ImGui.InvisibleButton(ctx, '+##new_tag_btn', plus_w, btn_h) then
+        S.tag_new_name = ''
+        S.tag_new_color = (#(SB.cfg.tags or {}) % #SB.TAG_PALETTE) + 1
+        S.tag_focus = true
+        ImGui.OpenPopup(ctx, '##new_tag_pop')
+    end
+    local hot_p = ImGui.IsItemHovered(ctx)
+    if hot_p then
+        ImGui.DrawList_AddRectFilled(dl_head, psx, psy,
+            psx + plus_w, psy + btn_h, C.button_hov, PX(6))
+    end
+    local pcx, pcy = psx + plus_w * 0.5, psy + btn_h * 0.5
+    local pr = PX(4.5)
+    local pcol = hot_p and C.text_bright or C.text_dim
+    ImGui.DrawList_AddLine(dl_head, pcx - pr, pcy, pcx + pr, pcy, pcol, PX(1.4))
+    ImGui.DrawList_AddLine(dl_head, pcx, pcy - pr, pcx, pcy + pr, pcol, PX(1.4))
+    hint('Create a new tag')
+    ImGui.SetCursorPosY(ctx, ImGui.GetCursorPosY(ctx) - PX(3))
+
+    push_menu_style()
+    if ImGui.BeginPopup(ctx, '##new_tag_pop') then
+        S.tag_popup_open = true
+        ImGui.PushFont(ctx, nil, FS(11))
+        ImGui.TextColored(ctx, C.text_faint, 'NEW TAG')
+        ImGui.PopFont(ctx)
+        if S.tag_focus then
+            ImGui.SetKeyboardFocusHere(ctx)
+            S.tag_focus = false
+        end
+        ImGui.SetNextItemWidth(ctx, PX(172))
+        local enter, v = ImGui.InputTextWithHint(ctx, '##new_rtag_in',
+            'Tag name...', S.tag_new_name,
+            ImGui.InputTextFlags_EnterReturnsTrue)
+        S.tag_new_name = v
+        ImGui.Dummy(ctx, 1, PX(4))
+        S.tag_new_color = draw_tag_swatches('##rsw_', S.tag_new_color)
+        ImGui.Dummy(ctx, 1, PX(4))
+        ImGui.PushStyleColor(ctx, ImGui.Col_Button, C.accent_dim)
+        ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered, C.accent_soft)
+        ImGui.PushStyleColor(ctx, ImGui.Col_Text, C.accent)
+        local add_btn = ImGui.Button(ctx, 'Add tag', PX(172))
+        ImGui.PopStyleColor(ctx, 3)
+        if enter or add_btn then
+            local created = SB.tag_add(S.tag_new_name, S.tag_new_color)
+            if created then
+                S.tag_new_name = ''
+                ImGui.CloseCurrentPopup(ctx)
+            end
+        end
+        ImGui.EndPopup(ctx)
+    end
+    pop_menu_style()
+
+    local counts = SB.tag_counts(S.items,
+        SB.cfg.hide_missing and S.view == 'recent')
+    local tags = SB.cfg.tags or {}
+    if #tags == 0 then
+        ImGui.PushFont(ctx, nil, FS(11))
+        ImGui.TextColored(ctx, C.text_faint, 'Click + to add a tag')
+        ImGui.PopFont(ctx)
+        return
+    end
+
+    if ImGui.BeginChild(ctx, 'rail_tags', 0, 0) then
+        local dl = ImGui.GetWindowDrawList(ctx)
+        local row_h = ImGui.GetFrameHeight(ctx)
+        local cw = ImGui.GetContentRegionAvail(ctx)
+        ImGui.PushStyleVar(ctx, ImGui.StyleVar_ItemSpacing, PX(7), PX(2))
+        for i, t in ipairs(tags) do
+            ImGui.PushID(ctx, 'rtag_' .. tostring(i))
+            local active = S.tag_filter[t.name] == true
+            local sx, sy = ImGui.GetCursorScreenPos(ctx)
+            if ImGui.InvisibleButton(ctx, '##row', cw, row_h) then
+                local mods = ImGui.GetKeyMods(ctx)
+                if (mods & MOD_CMD) ~= 0 then
+                    if active then S.tag_filter[t.name] = nil
+                    else S.tag_filter[t.name] = true end
+                else
+                    if active and next(S.tag_filter) == t.name
+                            and next(S.tag_filter, t.name) == nil then
+                        S.tag_filter = {}
+                    else
+                        S.tag_filter = { [t.name] = true }
+                    end
+                end
+                S.dirty = true
+            end
+            local hot = ImGui.IsItemHovered(ctx)
+            if active or hot then
+                local bg = active and (hot and C.accent_soft or C.accent_dim) or C.row_hover
+                ImGui.DrawList_AddRectFilled(dl, sx, sy, sx + cw, sy + row_h, bg, PX(8))
+            end
+
+            push_menu_style()
+            if ImGui.BeginPopupContextItem(ctx, '##rtag_ctx') then
+                if ImGui.MenuItem(ctx, 'Rename...') then
+                    S.tag_renaming = t.name
+                    S.tag_rename_draft = t.name
+                    S.tag_rename_focus = true
+                    S.open_rename_tag = true
+                end
+                if ImGui.BeginMenu(ctx, 'Color') then
+                    for ci, p in ipairs(SB.TAG_PALETTE) do
+                        if ImGui.MenuItem(ctx, p.name, nil, t.color == ci) then
+                            SB.tag_recolor(t.name, ci)
+                        end
+                    end
+                    ImGui.EndMenu(ctx)
+                end
+                ImGui.Separator(ctx)
+                if ImGui.MenuItem(ctx, 'Delete tag') then
+                    S.tag_filter[t.name] = nil
+                    SB.tag_remove(t.name)
+                    S.dirty = true
+                end
+                ImGui.EndPopup(ctx)
+            end
+            pop_menu_style()
+
+            local dot_col = rgba(SB.tag_rgb(t.color))
+            local cy = sy + row_h * 0.5
+            ImGui.DrawList_AddCircleFilled(dl, sx + PX(10), cy, PX(3.5), dot_col)
+            local cnt_str = tostring(counts[t.name] or 0)
+            local cnt_w = ImGui.CalcTextSize(ctx, cnt_str)
+            local name_x = sx + PX(20)
+            local max_name_w = math.max(PX(24), cw - PX(28) - cnt_w)
+            local label = SB.fit_text(t.name, max_name_w)
+            local ty = sy + (row_h - ImGui.GetTextLineHeight(ctx)) * 0.5
+            ImGui.DrawList_AddText(dl, name_x, ty,
+                active and C.text_bright or C.text, label)
+            ImGui.DrawList_AddText(dl, sx + cw - cnt_w - PX(8), ty,
+                active and C.accent or C.text_faint, cnt_str)
+            ImGui.PopID(ctx)
+        end
+        ImGui.PopStyleVar(ctx)
+
+        if S.open_rename_tag then
+            S.open_rename_tag = false
+            ImGui.OpenPopup(ctx, '##rename_tag_pop')
+        end
+        push_menu_style()
+        if ImGui.BeginPopup(ctx, '##rename_tag_pop') then
+            S.tag_popup_open = true
+            ImGui.PushFont(ctx, nil, FS(11))
+            ImGui.TextColored(ctx, C.text_faint, 'RENAME TAG')
+            ImGui.PopFont(ctx)
+            if S.tag_rename_focus then
+                ImGui.SetKeyboardFocusHere(ctx)
+                S.tag_rename_focus = false
+            end
+            ImGui.SetNextItemWidth(ctx, PX(168))
+            local enter, v = ImGui.InputTextWithHint(ctx, '##ren_tag_in',
+                'Tag name...', S.tag_rename_draft,
+                ImGui.InputTextFlags_EnterReturnsTrue)
+            S.tag_rename_draft = v
+            if enter then
+                local old = S.tag_renaming
+                if old and SB.tag_rename(old, v) then
+                    if S.tag_filter[old] then
+                        S.tag_filter[old] = nil
+                        S.tag_filter[SB.clean_name(v)] = true
+                    end
+                    S.dirty = true
+                end
+                S.tag_renaming = nil
+                ImGui.CloseCurrentPopup(ctx)
+            end
+            ImGui.EndPopup(ctx)
+        end
+        pop_menu_style()
+    end
+    ImGui.EndChild(ctx)
+end
+
 local function draw_rail(height)
     panel('rail', PX(RAIL_W), height, PX(10), PX(9), function()
         if S.view == 'templates' then
@@ -4171,6 +4656,11 @@ local function draw_rail(height)
             S.dirty = true
         end
         hint('Hides projects whose file is gone')
+        end
+
+        if SB.cfg.show_tags and S.view ~= 'templates' then
+            draw_rail_tags()
+            return
         end
 
         -- The shortcuts, pinned to the bottom of whatever room is left.
@@ -4672,6 +5162,25 @@ local function draw_list(width, height)
                                 end
                                 ImGui.Separator(ctx)
                             end
+                            if SB.cfg.show_tags and item.kind == 'project' then
+                                if ImGui.BeginMenu(ctx, 'Tags') then
+                                    local all_tags = SB.cfg.tags or {}
+                                    if #all_tags == 0 then
+                                        ImGui.BeginDisabled(ctx, true)
+                                        ImGui.MenuItem(ctx, 'No tags yet')
+                                        ImGui.EndDisabled(ctx)
+                                    else
+                                        for _, t in ipairs(all_tags) do
+                                            local has = SB.project_has_tag(item.path, t.name)
+                                            if ImGui.MenuItem(ctx, t.name, nil, has) then
+                                                SB.project_tag_toggle(item.path, t.name)
+                                                S.dirty = true
+                                            end
+                                        end
+                                    end
+                                    ImGui.EndMenu(ctx)
+                                end
+                            end
                             if ImGui.MenuItem(ctx, 'Show in folder') then
                                 SB.later(function() SB.reveal(item.path) end)
                             end
@@ -4716,6 +5225,22 @@ local function draw_list(width, height)
                                 ImGui.TextColored(ctx, C.accent, item.name)
                             else
                                 ImGui.TextColored(ctx, C.text_bright, item.name)
+                            end
+                            if SB.cfg.show_tags and item.kind == 'project' then
+                                local ptags = SB.project_tags(item.path)
+                                if #ptags > 0 then
+                                    local _, ty1 = ImGui.GetItemRectMin(ctx)
+                                    local tx2, ty2 = ImGui.GetItemRectMax(ctx)
+                                    local cy = (ty1 + ty2) * 0.5
+                                    local dx = tx2 + PX(9)
+                                    local r = PX(3)
+                                    local lim = math.min(#ptags, 4)
+                                    for ti = 1, lim do
+                                        ImGui.DrawList_AddCircleFilled(dl, dx, cy, r,
+                                            rgba(SB.tag_rgb(ptags[ti].color)))
+                                        dx = dx + PX(9)
+                                    end
+                                end
                             end
                         end
 
@@ -5327,6 +5852,145 @@ local function draw_detail(width, height)
                 end
             end
 
+            if SB.cfg.show_tags and item.kind == 'project' then
+                ImGui.Dummy(ctx, 1, PX(6))
+                ImGui.Separator(ctx)
+                ImGui.Dummy(ctx, 1, PX(6))
+
+                local ptags = SB.project_tags(item.path)
+                local x0 = ImGui.GetCursorPosX(ctx)
+                local max_x = x0 + ImGui.GetContentRegionAvail(ctx)
+                local row_x = x0
+                local idl = ImGui.GetWindowDrawList(ctx)
+                ImGui.PushFont(ctx, nil, FS(11))
+                local th = ImGui.GetTextLineHeight(ctx)
+                local chip_h = math.max(PX(24), th + PX(8))
+                local dot_r = PX(3)
+                local pad_l, pad_r, gap_dot = PX(8), PX(9), PX(6)
+
+                for ti, t in ipairs(ptags) do
+                    local dot_c, fg, bg, bg_hov = tag_chip_colors(t.color)
+                    local tw = ImGui.CalcTextSize(ctx, t.name)
+                    local chip_w = pad_l + dot_r * 2 + gap_dot + tw + pad_r
+                    if ti > 1 then
+                        if row_x + PX(6) + chip_w <= max_x then
+                            ImGui.SameLine(ctx, 0, PX(6))
+                            row_x = row_x + PX(6)
+                        else
+                            row_x = x0
+                        end
+                    end
+                    local sx, sy = ImGui.GetCursorScreenPos(ctx)
+                    if ImGui.InvisibleButton(ctx, t.name .. '##ptag_' .. tostring(ti), chip_w, chip_h) then
+                        SB.project_tag_toggle(item.path, t.name)
+                        S.dirty = true
+                    end
+                    local hot = ImGui.IsItemHovered(ctx)
+                    ImGui.DrawList_AddRectFilled(idl, sx, sy, sx + chip_w, sy + chip_h,
+                        hot and bg_hov or bg, PX(6))
+                    ImGui.DrawList_AddCircleFilled(idl, sx + pad_l + dot_r,
+                        sy + chip_h * 0.5, dot_r, dot_c)
+                    ImGui.DrawList_AddText(idl, sx + pad_l + dot_r * 2 + gap_dot,
+                        sy + (chip_h - th) * 0.5, fg, t.name)
+                    hint('Click to remove "' .. t.name .. '"')
+                    row_x = row_x + chip_w
+                end
+
+                local tag_tw = ImGui.CalcTextSize(ctx, 'Tag')
+                local plus_r = PX(3.5)
+                local add_w = PX(8) + plus_r * 2 + PX(5) + tag_tw + PX(9)
+                if #ptags > 0 and row_x + PX(6) + add_w <= max_x then
+                    ImGui.SameLine(ctx, 0, PX(6))
+                end
+                local asx, asy = ImGui.GetCursorScreenPos(ctx)
+                if ImGui.InvisibleButton(ctx, '+ Tag##open_ptags', add_w, chip_h) or S.open_proj_tags then
+                    S.open_proj_tags = false
+                    S.tag_new_name = ''
+                    S.tag_new_color = (#(SB.cfg.tags or {}) % #SB.TAG_PALETTE) + 1
+                    ImGui.OpenPopup(ctx, '##proj_tags_pop')
+                end
+                local hot_a = ImGui.IsItemHovered(ctx)
+                ImGui.DrawList_AddRectFilled(idl, asx, asy, asx + add_w, asy + chip_h,
+                    hot_a and C.button_hov or C.frame, PX(6))
+                local acol = hot_a and C.text_bright or C.text_dim
+                local acx, acy = asx + PX(8) + plus_r, asy + chip_h * 0.5
+                ImGui.DrawList_AddLine(idl, acx - plus_r, acy, acx + plus_r, acy, acol, PX(1.3))
+                ImGui.DrawList_AddLine(idl, acx, acy - plus_r, acx, acy + plus_r, acol, PX(1.3))
+                ImGui.DrawList_AddText(idl, asx + PX(8) + plus_r * 2 + PX(5),
+                    asy + (chip_h - th) * 0.5, acol, 'Tag')
+                hint('Assign tags. ' .. SHORTCUT .. 'T')
+                ImGui.PopFont(ctx)
+
+                push_menu_style()
+                if ImGui.BeginPopup(ctx, '##proj_tags_pop') then
+                    S.tag_popup_open = true
+                    ImGui.PushFont(ctx, nil, FS(11))
+                    ImGui.TextColored(ctx, C.text_faint, 'TAGS')
+                    ImGui.PopFont(ctx)
+                    local all_tags = SB.cfg.tags or {}
+                    local pdl = ImGui.GetWindowDrawList(ctx)
+                    local prow_h = ImGui.GetFrameHeight(ctx)
+                    local pop_w = PX(172)
+                    for ti, t in ipairs(all_tags) do
+                        ImGui.PushID(ctx, 'ptp_' .. tostring(ti))
+                        local has = SB.project_has_tag(item.path, t.name)
+                        local psx, psy = ImGui.GetCursorScreenPos(ctx)
+                        if ImGui.InvisibleButton(ctx, '##prow', pop_w, prow_h) then
+                            SB.project_tag_toggle(item.path, t.name)
+                            S.dirty = true
+                        end
+                        if ImGui.IsItemHovered(ctx) then
+                            ImGui.DrawList_AddRectFilled(pdl, psx, psy,
+                                psx + pop_w, psy + prow_h, C.row_hover, PX(5))
+                        end
+                        local pcy = psy + prow_h * 0.5
+                        ImGui.DrawList_AddCircleFilled(pdl, psx + PX(9), pcy,
+                            PX(3.5), rgba(SB.tag_rgb(t.color)))
+                        local pty = psy + (prow_h - ImGui.GetTextLineHeight(ctx)) * 0.5
+                        local pname = SB.fit_text(t.name, pop_w - PX(36))
+                        ImGui.DrawList_AddText(pdl, psx + PX(20), pty,
+                            has and C.text_bright or C.text, pname)
+                        if has then
+                            -- Crisp check mark on the right edge
+                            local cx = psx + pop_w - PX(14)
+                            ImGui.DrawList_AddLine(pdl, cx - PX(3), pcy,
+                                cx - PX(0.5), pcy + PX(3), C.accent, PX(1.6))
+                            ImGui.DrawList_AddLine(pdl, cx - PX(0.5), pcy + PX(3),
+                                cx + PX(4), pcy - PX(3), C.accent, PX(1.6))
+                        end
+                        ImGui.PopID(ctx)
+                    end
+                    if #all_tags > 0 then
+                        ImGui.Dummy(ctx, 1, PX(2))
+                        ImGui.Separator(ctx)
+                        ImGui.Dummy(ctx, 1, PX(2))
+                    end
+                    ImGui.SetNextItemWidth(ctx, PX(172))
+                    local enter, v = ImGui.InputTextWithHint(ctx, '##new_ptag_in',
+                        'New tag...', S.tag_new_name,
+                        ImGui.InputTextFlags_EnterReturnsTrue)
+                    S.tag_new_name = v
+                    ImGui.Dummy(ctx, 1, PX(4))
+                    S.tag_new_color = draw_tag_swatches('##psw_', S.tag_new_color)
+                    ImGui.Dummy(ctx, 1, PX(4))
+                    ImGui.PushStyleColor(ctx, ImGui.Col_Button, C.accent_dim)
+                    ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered, C.accent_soft)
+                    ImGui.PushStyleColor(ctx, ImGui.Col_Text, C.accent)
+                    local add_btn = ImGui.Button(ctx, 'Create and add', PX(172))
+                    ImGui.PopStyleColor(ctx, 3)
+                    if enter or add_btn then
+                        local created = SB.tag_add(S.tag_new_name, S.tag_new_color)
+                        if created then
+                            SB.project_tag_set(item.path, created.name, true)
+                            S.tag_new_name = ''
+                            S.dirty = true
+                        end
+                    end
+                    ImGui.EndPopup(ctx)
+                end
+                pop_menu_style()
+            end
+
         end
         if room then ImGui.EndChild(ctx) end
 
@@ -5532,23 +6196,21 @@ local function draw_settings()
     S.settings_open = true
     S.startup_cached = nil
     S.js_ok = nil
-    S.settings_tab = 'general'
+    S.settings_tab = 'startup'
 end
 
--- The tabs are the same pill the main window uses, not ImGui's tab bar:
--- the bar comes with its own frame, its own underline and its own idea of
--- padding, none of which match anything else here.
-local function settings_tab(label, key)
+local function settings_nav_item(label, key)
     local on = S.settings_tab == key
-    ImGui.PushStyleColor(ctx, ImGui.Col_Button, on and C.tab_on or C.clear)
+    ImGui.PushStyleVar(ctx, ImGui.StyleVar_ButtonTextAlign, 0, 0.5)
+    ImGui.PushStyleColor(ctx, ImGui.Col_Button, on and C.accent_dim or C.clear)
     ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered,
-        on and C.tab_on or C.button)
-    ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive, C.button_hov)
+        on and C.accent_soft or C.row_hover)
+    ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive, C.accent_soft)
     ImGui.PushStyleColor(ctx, ImGui.Col_Text,
-        on and C.text_bright or C.text_dim)
-    if ImGui.Button(ctx, label) then S.settings_tab = key end
+        on and C.accent or C.text_dim)
+    if ImGui.Button(ctx, label, -1) then S.settings_tab = key end
     ImGui.PopStyleColor(ctx, 4)
-    ImGui.SameLine(ctx)
+    ImGui.PopStyleVar(ctx)
 end
 
 -- A label on the left, its control flush right, the way the detail panel
@@ -5562,9 +6224,9 @@ local function setting_row(label, width)
     ImGui.SetNextItemWidth(ctx, width)
 end
 
-local function settings_general()
+local function settings_startup()
     ImGui.TextColored(ctx, C.text_faint, 'STARTUP')
-    ImGui.Dummy(ctx, 1, PX(2))
+    ImGui.Dummy(ctx, 1, PX(4))
 
     if S.startup_cached == nil then
         S.startup_cached = SB.startup_enabled()
@@ -5594,18 +6256,18 @@ local function settings_general()
     hint('Stays in the background once closed. Run it again to bring it back')
 
     if SB.startup_prompt_conflict() then
-        ImGui.Dummy(ctx, 1, PX(2))
+        ImGui.Dummy(ctx, 1, PX(6))
         ImGui.TextColored(ctx, C.warn,
             'REAPER also shows its own project prompt at startup.')
         if ImGui.Button(ctx, 'Turn REAPER\'s prompt off') then
             SB.fix_startup_prompt()
         end
     end
+end
 
+local function settings_behavior()
+    ImGui.TextColored(ctx, C.text_faint, 'BEHAVIOR')
     ImGui.Dummy(ctx, 1, PX(4))
-    ImGui.Separator(ctx)
-    ImGui.Dummy(ctx, 1, PX(2))
-    ImGui.TextColored(ctx, C.text_faint, 'LAUNCHER')
 
     local at = 1
     for i, key in ipairs(SB.OPEN_ON) do
@@ -5651,6 +6313,8 @@ local function settings_general()
                 .. 'Enter in a new one')
     end
 
+    ImGui.Dummy(ctx, 1, PX(2))
+
     local rvk, keep = ImGui.Checkbox(ctx,
         'Keep the window open after opening a project', SB.cfg.keep_open)
     if rvk then
@@ -5666,27 +6330,16 @@ local function settings_general()
         set_bool('check_open', check)
     end
     hint('Looks for new, removed or changed projects in your folders and rescans only if it finds any')
+end
 
+local function settings_appearance()
+    ImGui.TextColored(ctx, C.text_faint, 'THEME')
     ImGui.Dummy(ctx, 1, PX(4))
-    ImGui.Separator(ctx)
-    ImGui.Dummy(ctx, 1, PX(2))
-    ImGui.TextColored(ctx, C.text_faint, 'APPEARANCE')
 
-    -- Theme and accent share a row: the swatch sits after the dropdown, and
-    -- Reset (only for a custom accent) goes in front of it.
-    local custom = SB.accent_source == 'custom'
-    local reset_w = custom
-        and ImGui.CalcTextSize(ctx, 'Reset') + pad_x * 2 + gap_x or 0
-    setting_row('Theme', reset_w + PX(150) + gap_x + PX(24))
-    if custom then
-        if ImGui.Button(ctx, 'Reset') then
-            SB.clear_accent_override(SB.theme)
-            SB.build_palette()
-        end
-        hint('Back to the accent color of the current theme')
-        ImGui.SameLine(ctx)
-    end
-    ImGui.SetNextItemWidth(ctx, PX(150))
+    local pad_x = ImGui.GetStyleVar(ctx, ImGui.StyleVar_FramePadding)
+    local gap_x = ImGui.GetStyleVar(ctx, ImGui.StyleVar_ItemSpacing)
+
+    setting_row('Look', PX(150))
     local look_at = 1
     for i, v in ipairs(SB.LOOKS) do
         if v == SB.cfg.look then look_at = i end
@@ -5700,7 +6353,18 @@ local function settings_general()
     end
     hint('Match REAPER picks light or dark from your REAPER theme')
 
-    ImGui.SameLine(ctx)
+    local custom = SB.accent_source == 'custom'
+    local reset_w = custom
+        and ImGui.CalcTextSize(ctx, 'Reset') + pad_x * 2 + gap_x or 0
+    setting_row('Accent color', reset_w + PX(24))
+    if custom then
+        if ImGui.Button(ctx, 'Reset') then
+            SB.clear_accent_override(SB.theme)
+            SB.build_palette()
+        end
+        hint('Back to the accent color of the current theme')
+        ImGui.SameLine(ctx)
+    end
     local rva, picked = ImGui.ColorEdit3(ctx, '##accent',
         SB.accent_rgb or 0,
         ImGui.ColorEditFlags_NoInputs | ImGui.ColorEditFlags_NoTooltip)
@@ -5716,6 +6380,12 @@ local function settings_general()
         custom     = 'custom',
     })[SB.accent_source] or '?') .. '. Click to pick another')
 
+    ImGui.Dummy(ctx, 1, PX(6))
+    ImGui.Separator(ctx)
+    ImGui.Dummy(ctx, 1, PX(4))
+    ImGui.TextColored(ctx, C.text_faint, 'LIST AND SIDEBAR')
+    ImGui.Dummy(ctx, 1, PX(4))
+
     local rvt, show_time = ImGui.Checkbox(ctx,
         'Show the time in the Modified column', SB.cfg.show_time)
     if rvt then
@@ -5723,6 +6393,18 @@ local function settings_general()
         set_bool('show_time', show_time)
     end
     hint('Adds the hour and minute next to each date')
+
+    local rvtag, show_tags = ImGui.Checkbox(ctx,
+        'Show tags in sidebar and details', SB.cfg.show_tags)
+    if rvtag then
+        SB.cfg.show_tags = show_tags
+        set_bool('show_tags', show_tags)
+        if not show_tags then
+            S.tag_filter = {}
+            S.dirty = true
+        end
+    end
+    hint('Replaces the Keys legend with tags in the sidebar, list and details')
 end
 
 local function settings_about()
@@ -5772,20 +6454,24 @@ local function settings_about()
 end
 
 local function settings_popup()
-    -- Centered on the window it belongs to, not wherever ImGui last left a
-    -- popup. Fixed width; the height follows whichever tab is open.
+    -- Centered on the window it belongs to, with a fixed width and height so
+    -- switching sidebar categories never makes the dialog jump.
     if S.win_x then
         ImGui.SetNextWindowPos(ctx, S.win_x + (S.win_w or 0) / 2,
             S.win_y + (S.win_h or 0) / 2, ImGui.Cond_Appearing, 0.5, 0.5)
     end
-    ImGui.SetNextWindowSizeConstraints(ctx, PX(430), 0, PX(430), 6000)
-    -- No background or border of its own: both are painted below, after
-    -- the rounded dim, so the dim sits behind the dialog and not on it.
+    local dlg_w, dlg_h = PX(568), PX(352)
+    ImGui.SetNextWindowSizeConstraints(ctx, dlg_w, dlg_h, dlg_w, dlg_h)
+    -- Frameless modal with our own header, rounded surface and edge-to-edge
+    -- hairlines so it matches the main Project Launcher window.
     ImGui.PushStyleColor(ctx, ImGui.Col_PopupBg, C.clear)
     ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowBorderSize, 0)
+    ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, 0, 0)
     local open = ImGui.BeginPopupModal(ctx, 'Settings##sb', nil,
-        ImGui.WindowFlags_AlwaysAutoResize)
-    ImGui.PopStyleVar(ctx)
+        ImGui.WindowFlags_NoTitleBar | ImGui.WindowFlags_NoResize
+            | ImGui.WindowFlags_NoScrollbar
+            | ImGui.WindowFlags_NoScrollWithMouse)
+    ImGui.PopStyleVar(ctx, 2)
     ImGui.PopStyleColor(ctx)
     if not open then
         S.settings_open = false
@@ -5806,28 +6492,104 @@ local function settings_popup()
     ImGui.DrawList_AddRectFilled(dl, px, py, px + pw, py + ph, C.popup, round)
     ImGui.DrawList_AddRect(dl, px, py, px + pw, py + ph, C.border, round)
 
-    ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, PX(14), PX(12))
-    ImGui.PushStyleVar(ctx, ImGui.StyleVar_FramePadding, PX(9), PX(4))
+    local head_h = PX(38)
+    local nav_w  = PX(146)
+    local foot_h = PX(52)
+    local div_x  = px + nav_w
+    local head_y = py + head_h
+    local foot_y = py + ph - foot_h
+
+    -- Subtle tonal planes matching the approved mockup: slightly darker header
+    -- and left sidebar, drawn before transparent child panes.
+    local tint_head = SB.light and rgba(0x000000, 0x0A) or rgba(0x000000, 0x26)
+    local tint_nav  = SB.light and rgba(0x000000, 0x05) or rgba(0x000000, 0x14)
+    ImGui.DrawList_PushClipRect(dl, px + 1, py + 1, px + pw - 1, head_y, true)
+    ImGui.DrawList_AddRectFilled(dl, px + 1, py + 1, px + pw - 1, head_y + round, tint_head, round)
+    ImGui.DrawList_PopClipRect(dl)
+    ImGui.DrawList_PushClipRect(dl, px + 1, head_y, div_x, py + ph - 1, true)
+    ImGui.DrawList_AddRectFilled(dl, px + 1, head_y - round, div_x + round, py + ph - 1, tint_nav, round)
+    ImGui.DrawList_PopClipRect(dl)
+
+    -- Header: Settings title on the left, crisp X close on the right.
+    local th = ImGui.GetTextLineHeight(ctx)
+    ImGui.DrawList_AddText(dl, px + PX(18), py + (head_h - th) * 0.5,
+        C.text_dim, 'Settings')
+
+    local x_sz = PX(24)
+    ImGui.SetCursorPosX(ctx, pw - x_sz - PX(10))
+    ImGui.SetCursorPosY(ctx, (head_h - x_sz) * 0.5)
+    local close = ImGui.InvisibleButton(ctx, '##settings_x', x_sz, x_sz)
+    local hot_x = ImGui.IsItemHovered(ctx)
+    local xsx, xsy = ImGui.GetItemRectMin(ctx)
+    if hot_x then
+        ImGui.DrawList_AddRectFilled(dl, xsx, xsy, xsx + x_sz, xsy + x_sz,
+            C.button_hov, PX(6))
+    end
+    local xcx, xcy = xsx + x_sz * 0.5, xsy + x_sz * 0.5
+    local xr = PX(4)
+    local xcol = hot_x and C.text_bright or C.text_dim
+    ImGui.DrawList_AddLine(dl, xcx - xr, xcy - xr, xcx + xr, xcy + xr, xcol, PX(1.4))
+    ImGui.DrawList_AddLine(dl, xcx + xr, xcy - xr, xcx - xr, xcy + xr, xcol, PX(1.4))
+
+    local body_h = ph - head_h
+    local no_scroll = ImGui.WindowFlags_NoScrollbar | ImGui.WindowFlags_NoScrollWithMouse
+
+    ImGui.PushStyleColor(ctx, ImGui.Col_ChildBg, C.clear)
+    ImGui.PushStyleVar(ctx, ImGui.StyleVar_FramePadding, PX(10), PX(5))
     ImGui.PushStyleVar(ctx, ImGui.StyleVar_ItemSpacing, PX(8), PX(7))
 
-    settings_tab('General', 'general')
-    settings_tab('About', 'about')
-    ImGui.NewLine(ctx)
-    ImGui.Dummy(ctx, 1, PX(4))
-
-    if S.settings_tab == 'about' then
-        settings_about()
-    else
-        settings_general()
+    -- Left navigation column
+    ImGui.SetCursorPosX(ctx, 0)
+    ImGui.SetCursorPosY(ctx, head_h)
+    ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, PX(12), PX(14))
+    if ImGui.BeginChild(ctx, 'settings_nav', nav_w, body_h,
+            ImGui.ChildFlags_AlwaysUseWindowPadding, no_scroll) then
+        ImGui.PushStyleVar(ctx, ImGui.StyleVar_ItemSpacing, PX(4), PX(4))
+        settings_nav_item('Startup', 'startup')
+        settings_nav_item('Behavior', 'behavior')
+        settings_nav_item('Appearance', 'appearance')
+        settings_nav_item('About', 'about')
+        ImGui.PopStyleVar(ctx)
     end
+    ImGui.EndChild(ctx)
+    ImGui.PopStyleVar(ctx)
 
-    ImGui.Dummy(ctx, 1, PX(2))
+    -- Right content pane (above footer)
+    local pane_w = pw - nav_w
+    local pane_h = ph - head_h - foot_h
+    ImGui.SetCursorPosX(ctx, nav_w)
+    ImGui.SetCursorPosY(ctx, head_h)
+    ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, PX(22), PX(16))
+    if ImGui.BeginChild(ctx, 'settings_body', pane_w, pane_h,
+            ImGui.ChildFlags_AlwaysUseWindowPadding, no_scroll) then
+        if S.settings_tab == 'behavior' then
+            settings_behavior()
+        elseif S.settings_tab == 'appearance' then
+            settings_appearance()
+        elseif S.settings_tab == 'about' then
+            settings_about()
+        else
+            settings_startup()
+        end
+    end
+    ImGui.EndChild(ctx)
+    ImGui.PopStyleVar(ctx)
 
-    local w = PX(96)
-    ImGui.SetCursorPosX(ctx,
-        ImGui.GetCursorPosX(ctx) + ImGui.GetContentRegionAvail(ctx) - w)
-    local close = ImGui.Button(ctx, 'Close', w)
-    ImGui.PopStyleVar(ctx, 3)
+    -- Footer: Close button vertically centered, right-aligned.
+    local btn_w = PX(92)
+    local btn_h = ImGui.GetFrameHeight(ctx)
+    ImGui.SetCursorPosX(ctx, pw - btn_w - PX(22))
+    ImGui.SetCursorPosY(ctx, ph - foot_h + (foot_h - btn_h) * 0.5)
+    if ImGui.Button(ctx, 'Close', btn_w) then close = true end
+
+    ImGui.PopStyleVar(ctx, 2)
+    ImGui.PopStyleColor(ctx)
+
+    -- Draw hairlines AFTER child panes so nothing can paint over them:
+    -- full-bleed header bottom, full-height sidebar divider, and inset footer rule.
+    ImGui.DrawList_AddLine(dl, px + 1, head_y, px + pw - 1, head_y, C.line, 1)
+    ImGui.DrawList_AddLine(dl, div_x, head_y, div_x, py + ph - 1, C.line, 1)
+    ImGui.DrawList_AddLine(dl, div_x + PX(22), foot_y, px + pw - PX(22), foot_y, C.line, 1)
     if close or ImGui.IsKeyPressed(ctx, ImGui.Key_Escape) then
         ImGui.CloseCurrentPopup(ctx)
         S.settings_open = false
@@ -5893,7 +6655,7 @@ local function handle_keys()
     -- While the settings dialog is up, or a section is being named, the
     -- keys belong there: Enter would otherwise open a project and Escape
     -- would close the window out from under the field.
-    if S.settings_open or S.naming ~= nil or S.adding_root then return end
+    if S.settings_open or S.naming ~= nil or S.adding_root or S.tag_popup_open then return end
 
     -- Escape closes (or clears the filter first).
     if ImGui.IsKeyPressed(ctx, ImGui.Key_Escape) then
@@ -5974,6 +6736,10 @@ local function handle_keys()
             S.focus_search = true
         elseif ImGui.IsKeyPressed(ctx, ImGui.Key_Comma) then
             S.show_settings = true
+        elseif SB.cfg.show_tags and S.view ~= 'templates'
+                and ImGui.IsKeyPressed(ctx, ImGui.Key_T) then
+            local cur = selected()
+            if cur and cur.kind == 'project' then S.open_proj_tags = true end
         elseif ImGui.IsKeyPressed(ctx, ImGui.Key_A) and S.query == '' then
             sel_all()
         elseif ImGui.IsKeyPressed(ctx, ImGui.Key_D) then
@@ -6044,6 +6810,7 @@ function SB.frame()
     if S.dirty then SB.refilter() end
 
     handle_keys()
+    S.tag_popup_open = false
 
     local content_w = ImGui.GetContentRegionAvail(ctx)
     draw_header(content_w)
