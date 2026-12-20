@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Reapertips" commit="4bbf8e2b16304bb6f5f852eeeca21b11daa089ba">
+<index version="1" name="Reapertips" commit="a8fd7d0b3a223bb4cdadc79d4a951bf80e7ea509">
   <category name="Tuner">
     <reapack name="Reapertips_TunerBox.lua" type="script" desc="TunerBox">
       <metadata>
@@ -200,6 +200,11 @@
 - New: Wildcard search (* and ?, e.g. cam* or cam*mix).
 - Reorganized Settings into a cleaner sidebar layout (Startup, Behavior, Appearance, About).]]></changelog>
         <source main="main">https://github.com/Reapertips/ReaScripts/raw/0279a5a3546118b786cc3f728825b1d8434d27f8/Utility/Reapertips_Project%20Launcher.lua</source>
+      </version>
+      <version name="1.4.1" author="Reapertips (Alejandro Hernandez)" time="2026-12-20T02:23:01Z">
+        <changelog><![CDATA[- Backups now include the same opening options as projects (FX offline, Bring online after load, Open in current tab, and Show in folder), plus Enter / Cmd+Enter / Esc shortcuts.
+- Clicking "N removed" in the status bar now opens a confirmation dialog (Restore all, Clear forever, or Cancel) instead of restoring everything immediately.]]></changelog>
+        <source main="main">https://github.com/Reapertips/ReaScripts/raw/a8fd7d0b3a223bb4cdadc79d4a951bf80e7ea509/Utility/Reapertips_Project%20Launcher.lua</source>
       </version>
     </reapack>
     <reapack name="Reapertips_Speed Trainer.lua" type="script" desc="Speed Trainer">
