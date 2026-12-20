@@ -1,12 +1,11 @@
 --[[
   @description Project Launcher
   @author Reapertips (Alejandro Hernandez)
-  @version 1.4.0
+  @version 1.4.1
   @license MIT
   @changelog
-    - New: Optional project tags. Turn on "Show tags in sidebar and details" in Settings > Appearance to tag projects with colors and filter the list in one click (replaces the Keys legend in the sidebar).
-    - New: Wildcard search (* and ?, e.g. cam* or cam*mix).
-    - Reorganized Settings into a cleaner sidebar layout (Startup, Behavior, Appearance, About).
+    - Backups now include the same opening options as projects (FX offline, Bring online after load, Open in current tab, and Show in folder), plus Enter / Cmd+Enter / Esc shortcuts.
+    - Clicking "N removed" in the status bar now opens a confirmation dialog (Restore all, Clear forever, or Cancel) instead of restoring everything immediately.
   @link
     Reapertips https://www.reapertips.com
   @about
@@ -1232,9 +1231,41 @@ function SB.unhide_recent(path)
     return false
 end
 
+-- Stored as '<rank>' while restorable from the status bar, or 'p<rank>'
+-- once cleared permanently (still tracked by rank so reopening the project
+-- in REAPER brings it back, and cleaned up once REAPER drops it).
+local function parse_hidden(v)
+    if type(v) ~= 'string' then return tonumber(v), false end
+    if v:sub(1, 1) == 'p' then return tonumber(v:sub(2)), true end
+    return tonumber(v), false
+end
+
 function SB.unhide_all()
-    SB.cfg.hidden = {}
-    SB.hidden_save()
+    local hidden = SB.cfg.hidden
+    if not hidden then return end
+    local changed = false
+    for key, val in pairs(hidden) do
+        local _, perm = parse_hidden(val)
+        if not perm then
+            hidden[key] = nil
+            changed = true
+        end
+    end
+    if changed then SB.hidden_save() end
+end
+
+function SB.clear_removed()
+    local hidden = SB.cfg.hidden
+    if not hidden then return end
+    local changed = false
+    for key, val in pairs(hidden) do
+        local rank, perm = parse_hidden(val)
+        if rank and not perm then
+            hidden[key] = 'p' .. tostring(rank)
+            changed = true
+        end
+    end
+    if changed then SB.hidden_save() end
 end
 
 function SB.load_recents()
@@ -1247,7 +1278,7 @@ function SB.load_recents()
     SB.removed_n = 0
     for order, path in ipairs(SB.parse_recent_ini(text)) do
         local key = SB.path_key(path)
-        local rank = tonumber(hidden[key])
+        local rank, perm = parse_hidden(hidden[key])
         if rank and order < rank then
             hidden[key] = nil
             changed = true
@@ -1256,12 +1287,12 @@ function SB.load_recents()
             -- Pushed down by newer projects. Following it keeps the rank
             -- honest, so a project hidden at the top comes back once it is
             -- opened again after something else.
-            hidden[key] = tostring(order)
+            hidden[key] = (perm and 'p' or '') .. tostring(order)
             changed = true
         end
         if rank then
             still_there[key] = true
-            SB.removed_n = SB.removed_n + 1
+            if not perm then SB.removed_n = SB.removed_n + 1 end
         else
             local dir, file = SB.split_path(path)
             list[#list + 1] = {
@@ -3637,6 +3668,29 @@ local function restore_removed()
     SB.reload('recent')
 end
 
+local function clear_removed()
+    SB.clear_removed()
+    S.undo = nil
+    SB.reload('recent')
+end
+
+local function ask_removed()
+    local n = SB.removed_n or 0
+    if n <= 0 then return end
+    local one = n == 1
+    S.dialog = {
+        title = one and '1 project removed from Recent'
+            or ('%d projects removed from Recent'):format(n),
+        line = one and 'Restore it, or clear it forever.'
+            or 'Restore them, or clear this list forever.',
+        buttons = {
+            { one and 'Restore' or 'Restore all', restore_removed },
+            { 'Clear forever', clear_removed },
+            { 'Cancel' },
+        },
+    }
+end
+
 -- Favorites for a whole selection: all of them on, or all of them off.
 local function fav_many(items, want)
     for _, item in ipairs(items) do
@@ -5450,10 +5504,16 @@ local function draw_backups(item)
     local bk = S.bk
     local chosen
     if bk.sel > #list then bk.sel = math.max(1, #list) end
+    local CHK_PAD = PX(2)
     local avail_h = select(2, ImGui.GetContentRegionAvail(ctx))
     local gap = select(2, ImGui.GetStyleVar(ctx, ImGui.StyleVar_ItemSpacing))
-    local buttons_h = ImGui.GetFrameHeight(ctx)
-    local info_h = avail_h - buttons_h - gap
+    -- Same compact checks as the project panel, minus Read-only because a
+    -- backup always opens locked so it can never be overwritten.
+    local chk_h = ImGui.GetTextLineHeight(ctx) + CHK_PAD * 2
+    local checks_h = (chk_h + gap) * 2
+    local rows = 3
+    local buttons_h = ImGui.GetFrameHeight(ctx) * rows + gap * (rows - 1)
+    local info_h = avail_h - buttons_h - checks_h - gap
 
     local room = info_h > ImGui.GetTextLineHeight(ctx)
     if room and ImGui.BeginChild(ctx, 'backups', 0, info_h) then
@@ -5473,7 +5533,7 @@ local function draw_backups(item)
             if ImGui.Selectable(ctx, label .. '##bk' .. i, bk.sel == i,
                     ImGui.SelectableFlags_AllowDoubleClick) then
                 bk.sel = i
-                if ImGui.IsMouseDoubleClicked(ctx, 0) then bk.open = true end
+                if ImGui.IsMouseDoubleClicked(ctx, 0) then bk.open = 'tab' end
             end
             push_menu_style()
             if ImGui.BeginPopupContextItem(ctx) then
@@ -5486,7 +5546,7 @@ local function draw_backups(item)
                 end
                 ImGui.Separator(ctx)
                 if ImGui.MenuItem(ctx, 'Open with FX offline') then
-                    chosen = { e, 'tab', true }
+                    chosen = { e, 'tab', true, false }
                 end
                 if ImGui.MenuItem(ctx, 'Bring FX online after load') then
                     chosen = { e, 'tab', true, true }
@@ -5506,20 +5566,60 @@ local function draw_backups(item)
     end
     if room then ImGui.EndChild(ctx) end
 
+    ImGui.PushStyleVar(ctx, ImGui.StyleVar_FramePadding, CHK_PAD, CHK_PAD)
+    local rv1, off = ImGui.Checkbox(ctx, 'FX offline', S.chk_offline)
+    if rv1 then
+        S.chk_offline = off
+        if not off then S.chk_online = false end
+    end
+    hint('Loads every plug-in offline. For a project that crashes')
+    ImGui.BeginDisabled(ctx, not S.chk_offline)
+    local rv2, on = ImGui.Checkbox(ctx, 'Bring online after load',
+        S.chk_offline and S.chk_online)
+    if rv2 then S.chk_online = on end
+    ImGui.EndDisabled(ctx)
+    hint('Needs FX offline. The plug-ins come back once it has loaded')
+    ImGui.PopStyleVar(ctx)
+
+    local e = list[bk.sel]
+    ImGui.BeginDisabled(ctx, not e)
     ImGui.PushStyleColor(ctx, ImGui.Col_Button, C.accent_dim)
     ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered, C.accent_soft)
     ImGui.PushStyleColor(ctx, ImGui.Col_Text, C.accent)
-    local go = ImGui.Button(ctx, 'Open in new tab', -1)
+    local go_tab = ImGui.Button(ctx, 'Open in new tab', -1)
     ImGui.PopStyleColor(ctx, 3)
-    hint('Opens read-only, so the backup is never overwritten')
-    local e = list[bk.sel]
-    if (go or bk.open) and e then chosen = { e, 'tab' } end
+    hint('Opens read-only, so the backup is never overwritten. Enter')
+    local go_cur = ImGui.Button(ctx, 'Open in current tab', -1)
+    hint('Opens read-only, so the backup is never overwritten. '
+        .. SHORTCUT .. 'Enter')
+    local go_folder = ImGui.Button(ctx, 'Show in folder', -1)
+    hint('Shows the file in Finder')
+    ImGui.EndDisabled(ctx)
+
+    if go_folder and e then
+        local path = e.path
+        SB.later(function() SB.reveal(path) end)
+    end
+    if not chosen then
+        if (go_tab or bk.open == 'tab' or bk.open == true) and e then
+            chosen = { e, 'tab' }
+        elseif (go_cur or bk.open == 'current') and e then
+            chosen = { e, 'current' }
+        end
+    end
     if chosen then
+        local use_off = chosen[3]
+        local use_on = chosen[4]
+        if use_off == nil then
+            use_off = S.chk_offline
+            use_on = S.chk_offline and S.chk_online
+        end
+        S.chk_offline, S.chk_readonly, S.chk_online = false, false, false
         -- Every way in stays read-only: a backup is never saved over.
         local _, file = SB.split_path(chosen[1].path)
         open_item({ kind = 'project', path = chosen[1].path, name = file },
             chosen[2], { readonly = true, noverify = true,
-                offline = chosen[3], online = chosen[4] })
+                offline = use_off, online = use_on })
     end
     bk.open = nil
 end
@@ -6121,12 +6221,16 @@ local function draw_status()
     if link then
         ImGui.SameLine(ctx, 0, PX(12))
         ImGui.PushStyleColor(ctx, ImGui.Col_Button, C.clear)
-        ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered, C.clear)
-        ImGui.PushStyleColor(ctx, ImGui.Col_Text, C.accent)
+        ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered,
+            undoing and C.clear or C.button)
+        ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive,
+            undoing and C.clear or C.button_hov)
+        ImGui.PushStyleColor(ctx, ImGui.Col_Text,
+            undoing and C.accent or C.text_dim)
         if ImGui.SmallButton(ctx, link .. '##restore') then
-            SB.later(undoing and undo_remove or restore_removed)
+            SB.later(undoing and undo_remove or ask_removed)
         end
-        ImGui.PopStyleColor(ctx, 3)
+        ImGui.PopStyleColor(ctx, 4)
     end
     ImGui.SetCursorPosY(ctx, text_y)
 
@@ -6611,7 +6715,7 @@ local function draw_dialog()
         ImGui.SetNextWindowPos(ctx, S.win_x + (S.win_w or 0) / 2,
             S.win_y + (S.win_h or 0) / 2, ImGui.Cond_Appearing, 0.5, 0.5)
     end
-    ImGui.SetNextWindowSizeConstraints(ctx, PX(330), 0, PX(330), 6000)
+    ImGui.SetNextWindowSizeConstraints(ctx, PX(330), 0, PX(460), 6000)
     ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, PX(16), PX(14))
     local open = ImGui.BeginPopupModal(ctx, id, nil,
         ImGui.WindowFlags_AlwaysAutoResize | ImGui.WindowFlags_NoTitleBar)
@@ -6657,9 +6761,11 @@ local function handle_keys()
     -- would close the window out from under the field.
     if S.settings_open or S.naming ~= nil or S.adding_root or S.tag_popup_open then return end
 
-    -- Escape closes (or clears the filter first).
+    -- Escape closes (or steps out of backups / clears the filter first).
     if ImGui.IsKeyPressed(ctx, ImGui.Key_Escape) then
-        if S.query ~= '' then
+        if S.bk then
+            S.bk = nil
+        elseif S.query ~= '' then
             S.query = ''
             S.dirty = true
             S.focus_search = true
@@ -6704,7 +6810,14 @@ local function handle_keys()
     local enter = ImGui.IsKeyPressed(ctx, ImGui.Key_Enter) or
         ImGui.IsKeyPressed(ctx, ImGui.Key_KeypadEnter)
     if enter then
-        if mods & MOD_CMD ~= 0 then
+        local cur = S.bk and S.msel_n <= 1 and selected()
+        if cur and cur.path == S.bk.path then
+            if mods & MOD_CMD ~= 0 then
+                S.bk.open = 'current'
+            elseif mods & ImGui.Mod_Alt == 0 then
+                S.bk.open = 'tab'
+            end
+        elseif mods & MOD_CMD ~= 0 then
             do_open(SB.alt_open())
         elseif mods & ImGui.Mod_Alt ~= 0 then
             do_open('copy')
@@ -6849,6 +6962,7 @@ function SB.frame()
         end
         S.adding_root, S.new_root = nil, ''
     end
+    if not show_detail then S.bk = nil end
 
     ImGui.PushStyleVar(ctx, ImGui.StyleVar_ItemSpacing, PX(BODY_GAP), PX(7))
     local _, body_top = ImGui.GetCursorScreenPos(ctx)
