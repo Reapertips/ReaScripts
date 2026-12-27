@@ -1,7 +1,7 @@
 --[[
   @description TunerBox
   @author Reapertips (Alejandro Hernandez)
-  @version 1.0.8
+  @version 1.0.9
   @license MIT
   @link https://www.reapertips.com
   @provides
@@ -92,8 +92,7 @@
     Pitch detection is a small JSFX installed alongside this script. It
     analyses the selected input and reports the frequency back through gmem.
   @changelog
-    - New: Input > "Selected track (input)". Mirrors the selected track's hardware audio input onto the tuner without creating a send, so it works even when Record Monitoring is off.
-    - Fixed the big tuner window opening on its own at startup when REAPER's "Auto-float newly created FX windows" preference is enabled.
+    - Fixed right-click menu flashing and closing immediately on Linux (KDE Plasma / Kubuntu and Cinnamon) by removing the POPUP window style change on the helper window and recalculating menu coordinates after the settle pass.
 ]]
 
 
@@ -4512,10 +4511,12 @@ function ShowMenu(menu)
     if is_linux then
         local settle = LinuxMenuSettle()
         if settle > 0 then
-            T.pending_menu = {menu = menu, focus = focus_hwnd, left = settle}
+            T.pending_menu = {
+                menu = menu, focus = focus_hwnd, left = settle,
+                x = menu_x, y = menu_y,
+            }
             return
         end
-        reaper.JS_Window_SetStyle(gfx_hwnd, 'POPUP')
     else
         reaper.JS_Window_Show(gfx_hwnd, 'HIDE')
         if focus_hwnd then reaper.JS_Window_SetFocus(focus_hwnd) end
@@ -4534,8 +4535,8 @@ function ServicePendingMenu()
     pm.left = pm.left - 1
     if pm.left > 0 then return end
     T.pending_menu = nil
-    local gfx_hwnd = HideMenuWindow()
-    reaper.JS_Window_SetStyle(gfx_hwnd, 'POPUP')
+    HideMenuWindow()
+    gfx.x, gfx.y = gfx.screentoclient(pm.x, pm.y)
     RunMenu(pm.menu, pm.focus)
 end
 
